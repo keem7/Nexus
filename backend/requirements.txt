@@ -1,8 +1,11 @@
 fastapi
 uvicorn
+httpx
 sqlalchemy
 pydantic
 pydantic-settings
 python-jose[cryptography]
 python-multipart
 google-auth
+requests
+python-dotenv

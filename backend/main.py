@@ -4,6 +4,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Optional
 import httpx
+from dotenv import load_dotenv
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 
@@ -13,6 +14,8 @@ from jose import JWTError, jwt
 from pydantic import BaseModel
 from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text, Boolean, create_engine, or_, select
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
+
+load_dotenv(".env.local")
 
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./nexus.db")
@@ -340,7 +343,7 @@ def seed():
     db_session.close()
 
 
-if ENVIRONMENT != "production":
+if ENVIRONMENT != "production" and DATABASE_URL.startswith("sqlite"):
     seed()
 
 
