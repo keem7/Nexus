@@ -216,6 +216,12 @@ class AIConversationRequest(BaseModel):
 
 class GoogleAuthRequest(BaseModel):
     credential: str
+    role: Optional[str] = "customer"
+
+
+class ProfileUpdate(BaseModel):
+    name: Optional[str] = None
+    phone: Optional[str] = None
 
 
 def db():
@@ -346,15 +352,47 @@ def seed():
 if ENVIRONMENT != "production" and DATABASE_URL.startswith("sqlite"):
     seed()
 
+ADMIN_EMAIL = "admin@nexus.local"
+
+
+def ensure_bootstrap_admin():
+    password = os.getenv("ADMIN_PASSWORD")
+    if not password:
+        return
+
+    db_session = SessionLocal()
+    try:
+        admin = db_session.query(User).filter(User.email == ADMIN_EMAIL).first()
+        if admin and admin.role != "admin":
+            raise RuntimeError(f"{ADMIN_EMAIL} is already registered without the admin role.")
+        if not admin:
+            admin = User(
+                name="admin",
+                email=ADMIN_EMAIL,
+                password_hash=hash_password(password),
+                role="admin",
+                email_verified=True,
+            )
+            db_session.add(admin)
+        elif not verify_password(password, admin.password_hash):
+            admin.password_hash = hash_password(password)
+        db_session.commit()
+    finally:
+        db_session.close()
+
+
+ensure_bootstrap_admin()
+
 
 @app.post("/api/auth/register")
 def register(payload: AuthRequest, db_session: Session = Depends(db)):
     if len(payload.password) < 12:
         raise HTTPException(422, "Password must be at least 12 characters")
-    if db_session.query(User).filter(User.email == payload.email.lower()).first():
+    email = payload.email.strip().lower()
+    if db_session.query(User).filter(User.email == email).first():
         raise HTTPException(409, "An account with this email already exists")
     role = payload.role if payload.role in ("customer", "business") else "customer"
-    user = User(name=payload.name or payload.email.split("@")[0], email=payload.email.lower(), password_hash=hash_password(payload.password), role=role, email_verified=True)
+    user = User(name=payload.name or email.split("@")[0], email=email, password_hash=hash_password(payload.password), role=role, email_verified=True)
     db_session.add(user)
     db_session.flush()
     token = jwt.encode({"sub": str(user.id), "exp": datetime.utcnow() + timedelta(hours=8)}, SECRET_KEY, algorithm=ALGORITHM)
@@ -366,7 +404,13 @@ def register(payload: AuthRequest, db_session: Session = Depends(db)):
 
 @app.post("/api/auth/login")
 def login(payload: AuthRequest, db_session: Session = Depends(db)):
-    user = db_session.query(User).filter(User.email == payload.email.lower()).first()
+    identifier = payload.email.strip().lower()
+    if identifier == "admin":
+        user = db_session.query(User).filter(User.email == ADMIN_EMAIL).first()
+        if not user:
+            user = db_session.query(User).filter(User.role == "admin").order_by(User.id.asc()).first()
+    else:
+        user = db_session.query(User).filter(User.email == identifier).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(401, "Email or password is incorrect")
     token = jwt.encode({"sub": str(user.id), "exp": datetime.utcnow() + timedelta(hours=8)}, SECRET_KEY, algorithm=ALGORITHM)
@@ -407,11 +451,12 @@ def google_login(payload: GoogleAuthRequest, db_session: Session = Depends(db)):
                     "This email belongs to an existing account. Sign in with your password before linking Google.",
                 )
         else:
+            requested_role = payload.role if payload.role in ("customer", "business") else "customer"
             user = User(
                 name=claims.get("name") or email.split("@")[0],
                 email=email,
                 password_hash=hash_password(os.urandom(32).hex()),
-                role="customer",
+                role=requested_role,
                 google_subject=google_subject,
                 email_verified=True,
             )
@@ -431,6 +476,23 @@ def google_login(payload: GoogleAuthRequest, db_session: Session = Depends(db)):
 
 @app.get("/api/me")
 def me(user: User = Depends(get_current_user)):
+    return serialize_user(user)
+
+
+@app.patch("/api/me")
+def update_me(payload: ProfileUpdate, user: User = Depends(get_current_user), db_session: Session = Depends(db)):
+    if payload.name is not None:
+        name = payload.name.strip()
+        if not name or len(name) > 100:
+            raise HTTPException(422, "Name must be between 1 and 100 characters")
+        user.name = name
+    if payload.phone is not None:
+        phone = payload.phone.strip()
+        if len(phone) > 40:
+            raise HTTPException(422, "Phone number cannot exceed 40 characters")
+        user.phone = phone or None
+    db_session.add(AuditLog(actor_id=user.id, action="profile_updated", target_type="user", target_id=user.id))
+    db_session.commit()
     return serialize_user(user)
 
 

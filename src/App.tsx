@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { BrowserRouter, Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { ArrowRight, Bell, CalendarDays, Check, ChevronDown, Clock3, Heart, LayoutDashboard, LogOut, MapPin, Menu, MessageSquare, Search, Settings, Star, Users, BriefcaseBusiness, ShieldCheck, X, Sparkles, Plus, Copy, Trash2 } from 'lucide-react'
@@ -8,6 +8,9 @@ const API = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '' : 'http:/
 type Business = { id: number; name: string; description: string; location: string; category: string; rating: number; review_count: number; verified: boolean; image: string; services?: Service[] }
 type Service = { id: number; name: string; description: string; price: number; duration: number; business?: Business }
 type Booking = { id: number; customer_name: string; business_name: string; service_name: string; price: number; scheduled_at: string; status: string }
+type UserRole = 'customer' | 'business' | 'admin'
+type AuthResult = { access_token: string; user: { id: number; name: string; role: UserRole } }
+type UserProfile = { id: number; name: string; email: string; role: UserRole; phone: string | null; active: boolean }
 
 async function api(path: string, options: RequestInit = {}) {
   const token = localStorage.getItem('nexus_token')
@@ -19,6 +22,23 @@ async function api(path: string, options: RequestInit = {}) {
   return res.json()
 }
 
+function saveSession(data: AuthResult) {
+  localStorage.setItem('nexus_token', data.access_token)
+  localStorage.setItem('nexus_role', data.user.role)
+  localStorage.setItem('nexus_name', data.user.name)
+  localStorage.setItem('nexus_id', String(data.user.id))
+}
+
+function clearSession() {
+  for (const key of ['nexus_token', 'nexus_role', 'nexus_name', 'nexus_id']) {
+    localStorage.removeItem(key)
+  }
+}
+
+function homeForRole(role: string | null) {
+  return role === 'admin' ? '/admin' : role === 'business' ? '/business' : '/account'
+}
+
 function Brand({ compact = false }: { compact?: boolean }) {
   return <Link className="brand" to="/"><span className="brand-mark">N</span>{!compact && <span>NEXUS</span>}</Link>
 }
@@ -26,7 +46,11 @@ function Brand({ compact = false }: { compact?: boolean }) {
 function Header() {
   const [open, setOpen] = useState(false)
   const token = localStorage.getItem('nexus_token')
-  const role = localStorage.getItem('nexus_role')
+  const navigate = useNavigate()
+  const logout = () => {
+    clearSession()
+    navigate('/login', { replace: true })
+  }
   return <header className="topbar">
     <Brand />
     <button className="mobile-menu" aria-label="Open menu" onClick={() => setOpen(!open)}>{open ? <X /> : <Menu />}</button>
@@ -38,7 +62,8 @@ function Header() {
     <div className="header-actions">
       {token ? <>
         <button className="icon-button" aria-label="Notifications" onClick={() => window.location.href='/notifications'}><Bell size={18} /></button>
-        <Link className="avatar" to={role === 'admin' ? '/admin' : role === 'business' ? '/business' : '/account'}>{localStorage.getItem('nexus_name')?.[0] || 'M'}</Link>
+        <Link className="avatar" aria-label="Profile and settings" title="Profile and settings" to="/account/settings">{localStorage.getItem('nexus_name')?.[0] || 'N'}</Link>
+        <button className="button outline header-logout" aria-label="Log out" onClick={logout}><LogOut size={16} /> Log out</button>
       </> : <>
         <Link className="button ghost" to="/login">Log in</Link>
         <Link className="button primary" to="/register">Get started</Link>
@@ -135,11 +160,13 @@ function BusinessDetail() {
 
 function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [name, setName] = useState('')
-  const [email, setEmail] = useState(mode === 'login' ? 'maya@nexus.test' : '')
-  const [password, setPassword] = useState(mode === 'login' ? 'demo123' : '')
+  const [email, setEmail] = useState(mode === 'login' && import.meta.env.DEV ? 'maya@nexus.test' : '')
+  const [password, setPassword] = useState(mode === 'login' && import.meta.env.DEV ? 'demo123' : '')
   const [role, setRole] = useState('customer')
   const [error, setError] = useState('')
   const navigate = useNavigate()
+  const selectedRole = useRef(role)
+  useEffect(() => { selectedRole.current = role }, [role])
   useEffect(() => {
     const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
     if (!clientId) return
@@ -153,11 +180,10 @@ function AuthPage({ mode }: { mode: 'login' | 'register' }) {
           callback: async (response: { credential: string }) => {
             setError('')
             try {
-              const data = await api('/api/auth/google', { method: 'POST', body: JSON.stringify({ credential: response.credential }) })
-              localStorage.setItem('nexus_token', data.access_token)
-              localStorage.setItem('nexus_role', data.user.role)
-              localStorage.setItem('nexus_name', data.user.name)
-              navigate(data.user.role === 'admin' ? '/admin' : data.user.role === 'business' ? '/business' : '/account')
+              const requestedRole = mode === 'register' ? selectedRole.current : 'customer'
+              const data: AuthResult = await api('/api/auth/google', { method: 'POST', body: JSON.stringify({ credential: response.credential, role: requestedRole }) })
+              saveSession(data)
+              navigate(homeForRole(data.user.role))
             } catch (err) {
               setError(err instanceof Error ? err.message : 'Google sign-in failed')
             }
@@ -180,42 +206,75 @@ function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setError('')
     try {
-      const data = await api(`/api/auth/${mode}`, { method: 'POST', body: JSON.stringify({ name, email, password, role }) })
-      localStorage.setItem('nexus_token', data.access_token); localStorage.setItem('nexus_role', data.user.role); localStorage.setItem('nexus_name', data.user.name)
-      navigate(data.user.role === 'admin' ? '/admin' : data.user.role === 'business' ? '/business' : '/account')
+      const data: AuthResult = await api(`/api/auth/${mode}`, { method: 'POST', body: JSON.stringify({ name, email, password, role }) })
+      saveSession(data)
+      navigate(homeForRole(data.user.role))
     } catch (err) { setError(err instanceof Error ? err.message : 'Authentication failed') }
   }
-  return <div className="auth-page"><div className="auth-art"><Brand /><div><p className="eyebrow">WELCOME TO NEXUS</p><h1>Great service starts with the right connection.</h1></div><small>Local expertise, thoughtfully organized.</small></div><div className="auth-panel"><div className="auth-box"><Brand /><p className="eyebrow">{mode === 'login' ? 'SIGN IN' : 'CREATE ACCOUNT'}</p><h1>{mode === 'login' ? 'Welcome back' : 'Get started with NEXUS'}</h1>{error && <div className="form-error">{error}</div>}<div id="google-sign-in" className="google-sign-in"></div>{import.meta.env.VITE_GOOGLE_CLIENT_ID ? <div className="auth-divider"><span>or continue with email</span></div> : null}<form onSubmit={submit}>{mode === 'register' && <label>Full name<input value={name} onChange={e => setName(e.target.value)} required /></label>}<label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={mode === 'register' ? 12 : 1} /></label>{mode === 'register' && <label>I am joining as<select value={role} onChange={e => setRole(e.target.value)}><option value="customer">A customer</option><option value="business">A service provider</option></select></label>}<button className="button primary full" type="submit">{mode === 'login' ? 'Log in' : 'Create account'}</button></form><p className="auth-switch">{mode === 'login' ? 'New to NEXUS?' : 'Already have an account?' } <Link to={mode === 'login' ? '/register' : '/login'}>{mode === 'login' ? 'Create account' : 'Log in'}</Link></p></div></div></div>
+  return <div className="auth-page">
+    <div className="auth-art">
+      <Brand />
+      <div><p className="eyebrow">WELCOME TO NEXUS</p><h1>Great service starts with the right connection.</h1></div>
+      <small>Local expertise, thoughtfully organized.</small>
+    </div>
+    <div className="auth-panel">
+      <div className="auth-box">
+        <Brand />
+        <p className="eyebrow">{mode === 'login' ? 'SIGN IN' : 'CREATE ACCOUNT'}</p>
+        <h1>{mode === 'login' ? 'Welcome back' : 'Get started with NEXUS'}</h1>
+        {error && <div className="form-error">{error}</div>}
+        {mode === 'register' && <label>I am joining as
+          <select value={role} onChange={e => setRole(e.target.value)}>
+            <option value="customer">A customer</option>
+            <option value="business">A service provider</option>
+          </select>
+        </label>}
+        <div id="google-sign-in" className="google-sign-in"></div>
+        {import.meta.env.VITE_GOOGLE_CLIENT_ID ? <div className="auth-divider"><span>or continue with email</span></div> : null}
+        <form onSubmit={submit}>
+          {mode === 'register' && <label>Full name<input value={name} onChange={e => setName(e.target.value)} required /></label>}
+          <label>{mode === 'login' ? 'Email or username' : 'Email address'}
+            <input type={mode === 'login' ? 'text' : 'email'} autoComplete={mode === 'login' ? 'username' : 'email'} value={email} onChange={e => setEmail(e.target.value)} required />
+          </label>
+          <label>Password<input type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={e => setPassword(e.target.value)} required minLength={mode === 'register' ? 12 : 1} /></label>
+          <button className="button primary full" type="submit">{mode === 'login' ? 'Log in' : 'Create account'}</button>
+        </form>
+        <p className="auth-switch">{mode === 'login' ? 'New to NEXUS?' : 'Already have an account?'} <Link to={mode === 'login' ? '/register' : '/login'}>{mode === 'login' ? 'Create account' : 'Log in'}</Link></p>
+      </div>
+    </div>
+  </div>
 }
 
 function Protected({ role, children }: { role?: string; children: React.ReactNode }) {
   const token = localStorage.getItem('nexus_token')
   const actual = localStorage.getItem('nexus_role')
-  if (!token) return <Navigate to="/login" replace />
-  if (role && actual !== role) return <Navigate to="/account" replace />
+  if (!token || !['customer', 'business', 'admin'].includes(actual || '')) return <Navigate to="/login" replace />
+  if (role && actual !== role) return <Navigate to={homeForRole(actual)} replace />
   return <>{children}</>
 }
 
 function DashboardLayout({ title, role, children }: { title: string; role: 'customer' | 'business' | 'admin'; children: React.ReactNode }) {
   const navigate = useNavigate()
   const items = role === 'admin'
-    ? [{ label: 'Overview', icon: LayoutDashboard, to: '/admin' }, { label: 'Users', icon: Users, to: '/admin/users' }, { label: 'Businesses', icon: BriefcaseBusiness, to: '/admin/businesses' }, { label: 'Bookings', icon: CalendarDays, to: '/admin/bookings' }, { label: 'Intelligence', icon: Sparkles, to: '/intelligence' }]
+    ? [{ label: 'Overview', icon: LayoutDashboard, to: '/admin' }, { label: 'Users', icon: Users, to: '/admin/users' }, { label: 'Businesses', icon: BriefcaseBusiness, to: '/admin/businesses' }, { label: 'Bookings', icon: CalendarDays, to: '/admin/bookings' }, { label: 'Intelligence', icon: Sparkles, to: '/intelligence' }, { label: 'Settings', icon: Settings, to: '/account/settings' }]
     : role === 'business'
-    ? [{ label: 'Overview', icon: LayoutDashboard, to: '/business' }, { label: 'Bookings', icon: CalendarDays, to: '/business/bookings' }, { label: 'Messages', icon: MessageSquare, to: '/messages' }, { label: 'Intelligence', icon: Sparkles, to: '/intelligence' }, { label: 'Settings', icon: Settings, to: '/account' }]
+    ? [{ label: 'Overview', icon: LayoutDashboard, to: '/business' }, { label: 'Bookings', icon: CalendarDays, to: '/business/bookings' }, { label: 'Messages', icon: MessageSquare, to: '/messages' }, { label: 'Intelligence', icon: Sparkles, to: '/intelligence' }, { label: 'Settings', icon: Settings, to: '/account/settings' }]
     : [{ label: 'Overview', icon: LayoutDashboard, to: '/account' }, { label: 'My bookings', icon: CalendarDays, to: '/account/bookings' }, { label: 'Favorites', icon: Heart, to: '/favorites' }, { label: 'Messages', icon: MessageSquare, to: '/messages' }, { label: 'Intelligence', icon: Sparkles, to: '/intelligence' }, { label: 'Settings', icon: Settings, to: '/account/settings' }]
-  const logout = async () => {
-    try { await api('/api/auth/logout', { method: 'POST' }) } catch { /* local logout remains available if the API is unreachable */ }
-    localStorage.clear()
-    navigate('/')
+  const logout = () => {
+    clearSession()
+    navigate('/login', { replace: true })
   }
-  return <div className="dashboard-shell"><aside className="sidebar"><Brand /><nav>{items.map(item => <NavLink key={item.label} to={item.to} end={item.to === '/admin' || item.to === '/business' || item.to === '/account'}><item.icon size={18} /> {item.label}</NavLink>)}</nav><button className="logout" onClick={logout}><LogOut size={18} /> Log out</button></aside><main className="dashboard-main"><header className="dashboard-header"><div><p className="eyebrow">{role === 'admin' ? 'ADMINISTRATION' : role === 'business' ? 'BUSINESS WORKSPACE' : 'CUSTOMER ACCOUNT'}</p><h1>{title}</h1></div><div className="dashboard-actions"><button className="icon-button"><Bell size={18} /></button><div className="avatar">{localStorage.getItem('nexus_name')?.[0] || 'N'}</div></div></header>{children}</main></div>
+  return <div className="dashboard-shell"><aside className="sidebar"><Brand /><nav>{items.map(item => <NavLink key={item.label} to={item.to} end={item.to === '/admin' || item.to === '/business' || item.to === '/account'}><item.icon size={18} /> {item.label}</NavLink>)}</nav><button className="logout" onClick={logout}><LogOut size={18} /> Log out</button></aside><main className="dashboard-main"><header className="dashboard-header"><div><p className="eyebrow">{role === 'admin' ? 'ADMINISTRATION' : role === 'business' ? 'BUSINESS WORKSPACE' : 'CUSTOMER ACCOUNT'}</p><h1>{title}</h1></div><div className="dashboard-actions"><button className="icon-button" aria-label="Notifications"><Bell size={18} /></button><Link className="avatar" aria-label="Profile and settings" title="Profile and settings" to="/account/settings">{localStorage.getItem('nexus_name')?.[0] || 'N'}</Link><button className="button outline header-logout" aria-label="Log out" onClick={logout}><LogOut size={16} /> Log out</button></div></header>{children}</main></div>
 }
 
 function Account() {
   const [bookings, setBookings] = useState<Booking[]>([])
   const [notifications, setNotifications] = useState<{ id: number; title: string; body: string }[]>([])
   useEffect(() => { Promise.all([api('/api/bookings'), api('/api/notifications')]).then(([b, n]) => { setBookings(b); setNotifications(n) }) }, [])
-  return <Protected role="customer"><DashboardLayout title="Good afternoon, Maya" role="customer"><div className="dashboard-grid"><section className="panel upcoming"><div className="panel-heading"><h2>Upcoming bookings</h2><Link to="/account/bookings">View all</Link></div>{bookings.length ? bookings.map(b => <div className="booking-row" key={b.id}><div className="date-tile"><strong>{new Date(b.scheduled_at).getDate()}</strong><span>{new Date(b.scheduled_at).toLocaleString('en', { month: 'short' })}</span></div><div><strong>{b.service_name}</strong><p>{b.business_name}</p></div><span className={`status ${b.status.toLowerCase().replace(' ', '-')}`}>{b.status}</span></div>) : <div className="empty-state"><CalendarDays /><h3>No bookings yet</h3><p>When you book a service, it will appear here.</p><Link className="button primary" to="/explore">Explore services</Link></div>}</section><section className="panel activity"><div className="panel-heading"><h2>Recent activity</h2></div>{notifications.slice(0, 4).map(n => <div className="activity-row" key={n.id}><span className="activity-dot"></span><div><strong>{n.title}</strong><p>{n.body}</p></div></div>)}{notifications.length === 0 && <p className="muted">No recent updates</p>}</section></div></DashboardLayout></Protected>
+  const firstName = localStorage.getItem('nexus_name')?.trim().split(/\s+/)[0] || 'there'
+  const hour = new Date().getHours()
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
+  return <DashboardLayout title={`${greeting}, ${firstName}`} role="customer"><div className="dashboard-grid"><section className="panel upcoming"><div className="panel-heading"><h2>Upcoming bookings</h2><Link to="/account/bookings">View all</Link></div>{bookings.length ? bookings.map(b => <div className="booking-row" key={b.id}><div className="date-tile"><strong>{new Date(b.scheduled_at).getDate()}</strong><span>{new Date(b.scheduled_at).toLocaleString('en', { month: 'short' })}</span></div><div><strong>{b.service_name}</strong><p>{b.business_name}</p></div><span className={`status ${b.status.toLowerCase().replace(' ', '-')}`}>{b.status}</span></div>) : <div className="empty-state"><CalendarDays /><h3>No bookings yet</h3><p>When you book a service, it will appear here.</p><Link className="button primary" to="/explore">Explore services</Link></div>}</section><section className="panel activity"><div className="panel-heading"><h2>Recent activity</h2></div>{notifications.slice(0, 4).map(n => <div className="activity-row" key={n.id}><span className="activity-dot"></span><div><strong>{n.title}</strong><p>{n.body}</p></div></div>)}{notifications.length === 0 && <p className="muted">No recent updates</p>}</section></div></DashboardLayout>
 }
 
 function BookingsPage() {
@@ -260,7 +319,7 @@ function Messages() {
   const [body, setBody] = useState('')
   useEffect(() => { api('/api/messages').then(setMessages) }, [])
   const send = async (e: FormEvent) => { e.preventDefault(); if (!body.trim()) return; const recipientId = messages.find(m => m.sender_id !== Number(localStorage.getItem('nexus_id')))?.sender_id || 2; const sent = await api('/api/messages', { method: 'POST', body: JSON.stringify({ recipient_id: recipientId, body }) }); setMessages(prev => [sent, ...prev]); setBody('') }
-  return <DashboardLayout title="Messages" role={localStorage.getItem('nexus_role') === 'business' ? 'business' : 'customer'}><div className="messages-layout"><aside className="conversation-list"><h2>Conversations</h2><button className="conversation active"><div className="provider-mark">N</div><div><strong>Northline Wellness</strong><p>Thanks, we'll see you then.</p></div><small>10:42</small></button></aside><section className="chat-panel"><header><div className="provider-mark">N</div><div><strong>Northline Wellness</strong><p>Usually replies within 1 hour</p></div></header><div className="chat-messages">{messages.map(m => <div key={m.id} className={m.sender_id === 2 ? 'bubble sent' : 'bubble'}>{m.body}</div>)}</div><form className="chat-input" onSubmit={send}><input value={body} onChange={e => setBody(e.target.value)} placeholder="Write a message..." /><button className="button primary" type="submit">Send</button></form></section></div></DashboardLayout>
+  return <DashboardLayout title="Messages" role={(localStorage.getItem('nexus_role') as UserRole) || 'customer'}><div className="messages-layout"><aside className="conversation-list"><h2>Conversations</h2><button className="conversation active"><div className="provider-mark">N</div><div><strong>Northline Wellness</strong><p>Thanks, we'll see you then.</p></div><small>10:42</small></button></aside><section className="chat-panel"><header><div className="provider-mark">N</div><div><strong>Northline Wellness</strong><p>Usually replies within 1 hour</p></div></header><div className="chat-messages">{messages.map(m => <div key={m.id} className={m.sender_id === 2 ? 'bubble sent' : 'bubble'}>{m.body}</div>)}</div><form className="chat-input" onSubmit={send}><input value={body} onChange={e => setBody(e.target.value)} placeholder="Write a message..." /><button className="button primary" type="submit">Send</button></form></section></div></DashboardLayout>
 }
 
 type AIConversation = { id: number; title: string; updated_at: string }
@@ -359,7 +418,67 @@ function Intelligence() {
 }
 
 function Placeholder({ title }: { title: string }) {
-  return <DashboardLayout title={title} role={(localStorage.getItem('nexus_role') as 'customer' | 'business') || 'customer'}><div className="table-panel"><div className="empty-state"><h3>{title}</h3><p>This workspace is connected to the NEXUS account API.</p></div></div></DashboardLayout>
+  return <DashboardLayout title={title} role={(localStorage.getItem('nexus_role') as UserRole) || 'customer'}><div className="table-panel"><div className="empty-state"><h3>{title}</h3><p>This workspace is connected to the NEXUS account API.</p></div></div></DashboardLayout>
+}
+
+function AccountSettings() {
+  const [profile, setProfile] = useState<UserProfile | null>(null)
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const role = (localStorage.getItem('nexus_role') as UserRole) || 'customer'
+
+  useEffect(() => {
+    api('/api/me').then((user: UserProfile) => {
+      setProfile(user)
+      setName(user.name)
+      setPhone(user.phone || '')
+    }).catch(err => setError(err instanceof Error ? err.message : 'Unable to load your profile')).finally(() => setLoading(false))
+  }, [])
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setError('')
+    setSaved(false)
+    try {
+      const updated: UserProfile = await api('/api/me', {
+        method: 'PATCH',
+        body: JSON.stringify({ name, phone }),
+      })
+      setProfile(updated)
+      setName(updated.name)
+      setPhone(updated.phone || '')
+      localStorage.setItem('nexus_name', updated.name)
+      setSaved(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save your profile')
+    }
+  }
+
+  return <DashboardLayout title="Profile & settings" role={role}>
+    <section className="profile-settings panel">
+      <p className="eyebrow">YOUR ACCOUNT</p>
+      <h2>Personal information</h2>
+      {loading && <p className="muted" role="status">Loading your profile...</p>}
+      {error && <div className="form-error">{error}</div>}
+      {saved && <p className="save-confirmation" role="status">Your profile was saved.</p>}
+      <form onSubmit={submit}>
+        <label>Full name
+          <input value={name} onChange={e => setName(e.target.value)} maxLength={100} required />
+        </label>
+        <label>Email address
+          <input value={profile?.email || ''} readOnly aria-describedby="email-help" />
+        </label>
+        <small id="email-help" className="muted">Contact support if you need to change your email address.</small>
+        <label>Phone number
+          <input type="tel" value={phone} onChange={e => setPhone(e.target.value)} maxLength={40} autoComplete="tel" />
+        </label>
+        <button className="button primary" type="submit" disabled={!profile || loading}>Save changes</button>
+      </form>
+    </section>
+  </DashboardLayout>
 }
 
 function Favorites() {
@@ -378,9 +497,9 @@ function App() {
     <Route path="/login" element={<AuthPage mode="login" />} />
     <Route path="/register" element={<AuthPage mode="register" />} />
     <Route path="/book/:businessId/:serviceId" element={<Protected><BookingPage /></Protected>} />
-    <Route path="/account" element={<Account />} />
-    <Route path="/account/bookings" element={<BookingsPage />} />
-    <Route path="/account/settings" element={<Placeholder title="Account settings" />} />
+    <Route path="/account" element={<Protected role="customer"><Account /></Protected>} />
+    <Route path="/account/bookings" element={<Protected role="customer"><BookingsPage /></Protected>} />
+    <Route path="/account/settings" element={<Protected><AccountSettings /></Protected>} />
     <Route path="/favorites" element={<Protected role="customer"><Favorites /></Protected>} />
     <Route path="/messages" element={<Protected><Messages /></Protected>} />
     <Route path="/intelligence" element={<Protected><Intelligence /></Protected>} />

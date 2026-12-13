@@ -147,6 +147,7 @@ Variable	Description
 ENVIRONMENT	Application environment (development or production)
 DATABASE_URL	Database connection URL
 JWT_SECRET	Secret used for JWT signing
+ADMIN_PASSWORD	Secret used to bootstrap the production admin account
 GEMINI_API_KEY	Google Gemini API key
 GOOGLE_CLIENT_ID	Google OAuth web client ID
 ALLOWED_ORIGINS	Permitted frontend origins
@@ -178,6 +179,8 @@ Configure the following:
 * Matching client IDs in the frontend and backend environments.
 
 The Google client ID is public configuration. Google client secrets must never be exposed in frontend code.
+
+The initial production administrator is created from the server-side `ADMIN_PASSWORD` secret. Sign in with username `admin`; the account is never provisioned from a client-supplied role. Set this secret in Vercel's encrypted environment-variable settings and never commit its value.
 
 ⸻
 
